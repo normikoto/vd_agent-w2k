@@ -216,6 +216,10 @@ bool DisplaySetting::reload_from_registry(DisplaySettingOptions& opts)
     }
 
     hprocess = OpenProcess(PROCESS_ALL_ACCESS, FALSE, user_pid);
+    if (!hprocess) {
+        vd_printf("OpenProcess: failed %lu", GetLastError());
+        return false;
+    }
 
     if (!OpenProcessToken(hprocess, TOKEN_ALL_ACCESS, &htoken)) {
         vd_printf("OpenProcessToken: failed %lu", GetLastError());
@@ -223,56 +227,62 @@ bool DisplaySetting::reload_from_registry(DisplaySettingOptions& opts)
         return false;
     }
 
+    // Read the user's registry as the user. Every failure below goes to
+    // the cleanup at the end, which undoes what was done so far.
     HKEY hkey_cur_user = NULL;
     HKEY hkey_desktop = NULL;
+    bool impersonating = false;
     LONG status;
-    try {
-        ImpersonateLoggedOnUser(htoken);
 
-        status = RegOpenCurrentUser(KEY_READ, &hkey_cur_user);
-        if (status != ERROR_SUCCESS) {
-            vd_printf("RegOpenCurrentUser: failed %lu", GetLastError());
-            throw;
-        }
-
-        status = RegOpenKeyExA(hkey_cur_user, USER_DESKTOP_REGISTRY_KEY, 0,
-                               KEY_READ, &hkey_desktop);
-        if (status != ERROR_SUCCESS) {
-            vd_printf("RegOpenKeyExA: failed %lu", GetLastError());
-            throw;
-        }
-
-        if (!opts._disable_wallpaper) {
-            ret &= reload_wallpaper(hkey_desktop);
-        }
-
-        if (!opts._disable_font_smoothing) {
-            ret &= reload_font_smoothing(hkey_desktop);
-        }
-
-        if (!opts._disable_animation) {
-            ret &= reload_animation(hkey_desktop);
-        }
-
-        RegCloseKey(hkey_desktop);
-        RegCloseKey(hkey_cur_user);
-        RevertToSelf();
-        CloseHandle(htoken);
-        CloseHandle(hprocess);
-    } catch(...) {
-        if (hkey_desktop) {
-            RegCloseKey(hkey_desktop);
-        }
-
-        if (hkey_cur_user) {
-            RegCloseKey(hkey_cur_user);
-        }
-
-        RevertToSelf();
-        CloseHandle(htoken);
-        CloseHandle(hprocess);
-        return false;
+    if (!ImpersonateLoggedOnUser(htoken)) {
+        // without it RegOpenCurrentUser would open the agent's own key
+        vd_printf("ImpersonateLoggedOnUser: failed %lu", GetLastError());
+        ret = false;
+        goto cleanup;
     }
+    impersonating = true;
+
+    status = RegOpenCurrentUser(KEY_READ, &hkey_cur_user);
+    if (status != ERROR_SUCCESS) {
+        vd_printf("RegOpenCurrentUser: failed %ld", status);
+        hkey_cur_user = NULL;
+        ret = false;
+        goto cleanup;
+    }
+
+    status = RegOpenKeyExA(hkey_cur_user, USER_DESKTOP_REGISTRY_KEY, 0,
+                           KEY_READ, &hkey_desktop);
+    if (status != ERROR_SUCCESS) {
+        vd_printf("RegOpenKeyExA: failed %ld", status);
+        hkey_desktop = NULL;
+        ret = false;
+        goto cleanup;
+    }
+
+    if (!opts._disable_wallpaper) {
+        ret &= reload_wallpaper(hkey_desktop);
+    }
+
+    if (!opts._disable_font_smoothing) {
+        ret &= reload_font_smoothing(hkey_desktop);
+    }
+
+    if (!opts._disable_animation) {
+        ret &= reload_animation(hkey_desktop);
+    }
+
+cleanup:
+    if (hkey_desktop) {
+        RegCloseKey(hkey_desktop);
+    }
+    if (hkey_cur_user) {
+        RegCloseKey(hkey_cur_user);
+    }
+    if (impersonating) {
+        RevertToSelf();
+    }
+    CloseHandle(htoken);
+    CloseHandle(hprocess);
     return ret;
 }
 
