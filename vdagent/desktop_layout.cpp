@@ -75,6 +75,18 @@ get_next_display(DWORD &dev_id, DISPLAY_DEVICE &dev_info)
             continue;
         }
         if (!dev_has_monitor(dev_info)) {
+            // Windows 2000 may list no monitor for an adapter that is part of
+            // the desktop (seen with the standard VGA driver). Without this,
+            // no display is found and all mouse input is dropped.
+            static const bool win2000 =
+                supported_system_version() == SYS_VER_WIN_2000_CLASS;
+            if (win2000 && (dev_info.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) {
+                vd_printf("%S (%S) has no monitor, using it as it is attached",
+                          dev_info.DeviceName, dev_info.DeviceString);
+                return true;
+            }
+            vd_printf("skipping %S (%S): no monitor, flags 0x%lx",
+                      dev_info.DeviceName, dev_info.DeviceString, dev_info.StateFlags);
             continue;
         }
         return true;
