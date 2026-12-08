@@ -136,6 +136,9 @@ test_shell_win_SOURCES = \
 	vdagent/test-shell.cpp \
 	$(NULL)
 
+# Not run by "make check": it needs the DLLs of the target Windows version
+EXTRA_DIST += tools/check-imports
+
 MANUFACTURER = The Spice Project
 PRODUCT = Spice agent
 

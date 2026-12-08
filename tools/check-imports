@@ -1,0 +1,117 @@
+#!/bin/bash
+#
+# Check that Windows binaries only import functions that a reference
+# Windows installation exports, for example to make sure that vdagent.exe
+# and vdservice.exe still load on Windows 2000.
+#
+# Usage: tools/check-imports REFERENCE_DIR BINARY...
+#
+# REFERENCE_DIR holds the system DLLs of the target Windows version: a copy
+# of its system32 folder, or the i386 folder of its install CD, where most
+# DLLs are compressed (.dl_ files, unpacked here with cabextract).
+# Microsoft's DLLs are not part of this repository; point at your own copy.
+#
+# Every import of every BINARY is looked up by DLL and function name.
+# Imports by ordinal are not checked. Functions the code looks up at run
+# time with GetProcAddress are not imports, so they are not checked either.
+#
+# Environment: OBJDUMP (default i686-w64-mingw32-objdump, else objdump).
+#
+# Exit status: 0 if all imports were found, 1 if some are missing,
+# 2 on usage errors or when a needed DLL is not in REFERENCE_DIR.
+
+set -e -o pipefail
+
+if [ $# -lt 2 ]; then
+    echo "Usage: $0 REFERENCE_DIR BINARY..." >&2
+    exit 2
+fi
+ref_dir=$1
+shift
+if [ ! -d "$ref_dir" ]; then
+    echo "$ref_dir: not a directory" >&2
+    exit 2
+fi
+
+if [ -z "$OBJDUMP" ]; then
+    if command -v i686-w64-mingw32-objdump > /dev/null; then
+        OBJDUMP=i686-w64-mingw32-objdump
+    else
+        OBJDUMP=objdump
+    fi
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# Prints "DLL FUNCTION" for each import by name of a PE file, DLL in upper case
+list_imports() {
+    "$OBJDUMP" -p "$1" | awk '
+        /^\tDLL Name: / { dll = toupper($3); next }
+        dll != "" && /^\t[0-9a-f]+ / && $2 == "<none>" { print dll " " $4 }
+    '
+}
+
+# Prints "DLL FUNCTION" for each export by name of a PE file
+list_exports() {
+    "$OBJDUMP" -p "$1" | awk -v dll="$2" '
+        /\[Ordinal\/Name Pointer\] Table/ { table = 1; next }
+        table && /^$/ { table = 0 }
+        table && /\[/ { print dll " " $NF }
+    '
+}
+
+# Finds DLL in ref_dir, case-insensitively, unpacking a .dl_ file if needed.
+# Prints the path of the DLL, or nothing if it is not there.
+find_dll() {
+    local name=$1 found
+    found=$(find "$ref_dir" -maxdepth 1 -type f -iname "$name" | head -n 1)
+    if [ -n "$found" ]; then
+        echo "$found"
+        return
+    fi
+    found=$(find "$ref_dir" -maxdepth 1 -type f -iname "${name%?}_" | head -n 1)
+    if [ -n "$found" ]; then
+        if ! command -v cabextract > /dev/null; then
+            echo "cabextract is needed to unpack $found" >&2
+            exit 2
+        fi
+        mkdir -p "$tmp/unpacked"
+        cabextract -q -d "$tmp/unpacked" "$found" >&2
+        find "$tmp/unpacked" -maxdepth 1 -type f -iname "$name" | head -n 1
+    fi
+}
+
+for binary in "$@"; do
+    list_imports "$binary" | sort -u > "$tmp/$(basename "$binary").imports"
+done
+
+: > "$tmp/exports"
+missing_dlls=0
+for dll in $(cut -d' ' -f1 "$tmp"/*.imports | sort -u); do
+    path=$(find_dll "$dll")
+    if [ -z "$path" ]; then
+        echo "$dll: not found in $ref_dir" >&2
+        missing_dlls=1
+        continue
+    fi
+    list_exports "$path" "$dll" >> "$tmp/exports"
+done
+if [ $missing_dlls -ne 0 ]; then
+    exit 2
+fi
+sort -u -o "$tmp/exports" "$tmp/exports"
+
+status=0
+for binary in "$@"; do
+    imports="$tmp/$(basename "$binary").imports"
+    missing=$(comm -23 "$imports" "$tmp/exports")
+    if [ -n "$missing" ]; then
+        echo "$binary: imports missing from $ref_dir:"
+        echo "$missing" | sed 's/^/    /'
+        status=1
+    else
+        echo "$binary: all $(wc -l < "$imports") imports found"
+    fi
+done
+exit $status
