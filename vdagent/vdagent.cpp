@@ -38,6 +38,10 @@
 #define VD_AGENT_WINCLASS_NAME  TEXT("VDAGENT")
 #define VD_INPUT_INTERVAL_MS    20
 #define VD_TIMER_ID             1
+// Retry loading the display setting while it fails, e.g. because
+// explorer.exe has not started yet right after a logon
+#define VD_DISPLAY_SETTING_RETRY_MS 1000
+#define VD_DISPLAY_SETTING_RETRIES  30
 #define VD_CLIPBOARD_TIMEOUT_MS 3000
 #define VD_CLIPBOARD_FORMAT_MAX_TYPES 16
 
@@ -119,6 +123,8 @@ private:
     void close_vio_serial();
     bool send_input();
     void load_display_setting();
+    void retry_display_setting();
+    DWORD display_setting_retry_timeout();
     bool send_announce_capabilities(bool request);
     void cleanup_in_msg();
     bool has_capability(unsigned int capability) const {
@@ -165,6 +171,9 @@ private:
     bool _logon_occured;
     // false where WTS session notifications are missing (Windows 2000)
     bool _session_notifications;
+    // attempts left to load the display setting, 0 if none pending
+    int _display_setting_retries;
+    DWORD _display_setting_retry_time;
 
     int32_t _max_clipboard;
     std::vector<uint32_t> _client_caps;
@@ -214,6 +223,8 @@ VDAgent::VDAgent()
     , _logon_desktop (false)
     , _display_setting_initialized (false)
     , _session_notifications (false)
+    , _display_setting_retries (0)
+    , _display_setting_retry_time (0)
     , _max_clipboard (-1)
     , _log (NULL)
 {
@@ -399,7 +410,7 @@ void VDAgent::handle_control_event()
             // after 1) we receive logon event, and 2) the desktop switched from Winlogon
             if (!_logon_desktop) {
                 vd_printf("LOGON display setting");
-                _display_setting.load();
+                load_display_setting();
             } else {
                 _logon_occured = true;
             }
@@ -457,13 +468,13 @@ void VDAgent::input_desktop_message_loop()
         // first load after connection
         if (!_display_setting_initialized) {
             vd_printf("First display setting");
-            _display_setting.load();
+            load_display_setting();
             _display_setting_initialized = true;
         } else if ((_logon_occured || !_session_notifications) && _logon_desktop) {
             // Without session notifications (Windows 2000) there is no logon
             // event, so treat leaving the Winlogon desktop as a logon.
             vd_printf("LOGON display setting");
-            _display_setting.load();
+            load_display_setting();
         }
         _logon_occured = false;
         _logon_desktop = false;
@@ -477,7 +488,14 @@ void VDAgent::input_desktop_message_loop()
     }
     _session_notifications = vd_register_session_notification(_hwnd, NOTIFY_FOR_ALL_SESSIONS);
     if (!_session_notifications) {
-        vd_printf("WTSRegisterSessionNotification() failed: %lu", GetLastError());
+        DWORD err = GetLastError();
+        static bool logged_unavailable = false;
+        if (err != ERROR_CALL_NOT_IMPLEMENTED) {
+            vd_printf("WTSRegisterSessionNotification() failed: %lu", err);
+        } else if (!logged_unavailable) {
+            vd_printf("No session notifications on this system");
+            logged_unavailable = true;
+        }
     }
     if (_add_clipboard_listener) {
         _add_clipboard_listener(_hwnd);
@@ -485,7 +503,8 @@ void VDAgent::input_desktop_message_loop()
         _hwnd_next_viewer = SetClipboardViewer(_hwnd);
     }
     while (_running && !_desktop_switch) {
-        event_dispatcher(INFINITE, QS_ALLINPUT);
+        event_dispatcher(display_setting_retry_timeout(), QS_ALLINPUT);
+        retry_display_setting();
     }
     _desktop_switch = false;
     if (_pending_input) {
@@ -995,7 +1014,42 @@ HGLOBAL VDAgent::utf8_alloc(LPCSTR data, int size)
 
 void VDAgent::load_display_setting()
 {
-    _display_setting.load();
+    if (_display_setting.load()) {
+        _display_setting_retries = 0;
+        return;
+    }
+    vd_printf("display setting not loaded, retrying for up to %d s",
+              VD_DISPLAY_SETTING_RETRIES * VD_DISPLAY_SETTING_RETRY_MS / 1000);
+    _display_setting_retries = VD_DISPLAY_SETTING_RETRIES;
+    _display_setting_retry_time = GetTickCount();
+}
+
+// Timeout for event_dispatcher: until the next retry, if one is pending
+DWORD VDAgent::display_setting_retry_timeout()
+{
+    if (!_display_setting_retries) {
+        return INFINITE;
+    }
+    DWORD elapsed = GetTickCount() - _display_setting_retry_time;
+    return elapsed >= VD_DISPLAY_SETTING_RETRY_MS ? 0 : VD_DISPLAY_SETTING_RETRY_MS - elapsed;
+}
+
+void VDAgent::retry_display_setting()
+{
+    if (!_display_setting_retries ||
+        GetTickCount() - _display_setting_retry_time < VD_DISPLAY_SETTING_RETRY_MS) {
+        return;
+    }
+    if (_display_setting.load()) {
+        vd_printf("display setting loaded");
+        _display_setting_retries = 0;
+        return;
+    }
+    if (--_display_setting_retries == 0) {
+        vd_printf("giving up loading display setting");
+        return;
+    }
+    _display_setting_retry_time = GetTickCount();
 }
 
 static const uint16_t supported_caps[] = {

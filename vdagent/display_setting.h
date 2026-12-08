@@ -35,9 +35,13 @@ public:
 
 class DisplaySetting {
 public:
-    DisplaySetting(const char* registry_key) : _reg_key (registry_key) {}
+    DisplaySetting(const char* registry_key) : _reg_key (registry_key), _no_user (false) {}
     void set(DisplaySettingOptions& opts);
-    void load();
+    // Returns false if the settings could not be applied because no user
+    // process (explorer.exe) was found, as right after a logon before
+    // explorer.exe starts; the caller may try again later. Other failures,
+    // which waiting does not fix, return true.
+    bool load();
 
 private:
     bool disable_wallpaper();
@@ -58,6 +62,8 @@ private:
 
 private:
     std::string _reg_key;
+    // set by reload_from_registry when no user process was found
+    bool _no_user;
 
 };
 

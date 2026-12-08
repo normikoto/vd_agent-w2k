@@ -69,7 +69,7 @@ void DisplaySetting::set(DisplaySettingOptions& opts)
     load(opts);
 }
 
-void DisplaySetting::load()
+bool DisplaySetting::load()
 {
     LSTATUS status;
     HKEY hkey;
@@ -80,10 +80,12 @@ void DisplaySetting::load()
 
     vd_printf("loading display setting");
 
+    // No usable stored setting means there is nothing to apply, which is
+    // not worth retrying.
     status = RegOpenKeyExA(HKEY_LOCAL_MACHINE, _reg_key.c_str(), 0, KEY_READ, &hkey);
     if (status != ERROR_SUCCESS) {
         vd_printf("open registry key: fail %lu", status);
-        return;
+        return true;
     }
 
     value_size = sizeof(setting_mask);
@@ -93,14 +95,14 @@ void DisplaySetting::load()
     if (status != ERROR_SUCCESS) {
         vd_printf("get registry mask value: fail %lu", GetLastError());
         RegCloseKey(hkey);
-        return;
+        return true;
     }
 
     RegCloseKey(hkey);
 
     if (value_type != REG_BINARY) {
         vd_printf("get registry mask value: bad value type %lu", value_type);
-        return;
+        return true;
     }
 
     if (setting_mask & DISPLAY_SETTING_FLAGS_DISABLE_WALLPAPER) {
@@ -115,7 +117,9 @@ void DisplaySetting::load()
         display_opts._disable_animation = true;
     }
 
+    _no_user = false;
     load(display_opts);
+    return !_no_user;
 }
 
 // returns 0 if failes
@@ -205,6 +209,7 @@ bool DisplaySetting::reload_from_registry(DisplaySettingOptions& opts)
 
     if (!user_pid) {
         vd_printf("get_user_process_id failed");
+        _no_user = true;
         return false;
     } else {
         vd_printf("explorer pid %ld", user_pid);
