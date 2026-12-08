@@ -18,7 +18,7 @@
 #include "vdcommon.h"
 #include "as_user.h"
 
-#include <wtsapi32.h>
+#include "wts_compat.h"
 
 AsUser::AsUser(DWORD session_id):
     _session_id(session_id),
@@ -39,9 +39,9 @@ bool AsUser::begin()
         }
     }
     if (_token == INVALID_HANDLE_VALUE) {
-        ret = WTSQueryUserToken(_session_id, &_token);
+        ret = vd_query_user_token(_session_id, &_token);
         if (!ret) {
-            vd_printf("WTSQueryUserToken failed -- %lu", GetLastError());
+            vd_printf("vd_query_user_token failed -- %lu", GetLastError());
             return false;
         }
     }

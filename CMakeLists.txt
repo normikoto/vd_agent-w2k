@@ -88,6 +88,8 @@ add_executable(vdagent WIN32
     common/vdcommon.h
     common/vdlog.cpp
     common/vdlog.h
+    common/wts_compat.cpp
+    common/wts_compat.h
     vdagent/display_configuration.cpp
     vdagent/display_configuration.h
     vdagent/desktop_layout.cpp
@@ -111,7 +113,6 @@ add_executable(vdagent WIN32
 target_link_libraries(vdagent
     ${PNG_LIBRARY}
     ${ZLIB_LIBRARY}
-    wtsapi32
     uuid
     ole32
     oleaut32
@@ -126,11 +127,10 @@ add_executable(vdservice
     common/vdcommon.h
     common/vdlog.cpp
     common/vdlog.h
+    common/wts_compat.cpp
+    common/wts_compat.h
     vdservice/vdservice.cpp
     vdservice/vdservice.rc
-)
-target_link_libraries(vdservice
-    wtsapi32
 )
 
 enable_testing()
@@ -154,7 +154,6 @@ add_executable(imagetest EXCLUDE_FROM_ALL
 target_link_libraries(imagetest
     ${PNG_LIBRARY}
     ${ZLIB_LIBRARY}
-    wtsapi32
 )
 add_test(NAME test-png COMMAND bash "${CMAKE_SOURCE_DIR}/test-png")
 

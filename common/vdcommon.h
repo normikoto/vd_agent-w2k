@@ -100,6 +100,7 @@ int vdagent_swprintf_s(wchar_t *buf, size_t len, const wchar_t *format, ...);
 
 enum SystemVersion {
     SYS_VER_UNSUPPORTED,
+    SYS_VER_WIN_2000_CLASS, // Windows 2000, handled like XP where possible
     SYS_VER_WIN_XP_CLASS, // also Server 2003/R2
     SYS_VER_WIN_7_CLASS,  // also Windows 8, Server 2012, Server 2008/R2 & Vista
 };

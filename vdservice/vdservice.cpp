@@ -22,6 +22,7 @@
 #include <tlhelp32.h>
 #include <queue>
 #include "vdcommon.h"
+#include "wts_compat.h"
 
 //#define DEBUG_VDSERVICE
 
@@ -300,8 +301,11 @@ DWORD WINAPI VDService::control_handler(DWORD control, DWORD event_type, LPVOID 
     return ret;
 }
 
+// Windows 2000 has no session change notifications
+#define VDSERVICE_ACCEPTED_CONTROLS_W2K \
+    (SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN)
 #define VDSERVICE_ACCEPTED_CONTROLS \
-    (SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE)
+    (VDSERVICE_ACCEPTED_CONTROLS_W2K | SERVICE_ACCEPT_SESSIONCHANGE)
 
 VOID WINAPI VDService::main(DWORD argc, TCHAR* argv[])
 {
@@ -346,7 +350,9 @@ VOID WINAPI VDService::main(DWORD argc, TCHAR* argv[])
     SetServiceStatus(s->_status_handle, status);
 
     // service running
-    status->dwControlsAccepted |= VDSERVICE_ACCEPTED_CONTROLS;
+    status->dwControlsAccepted |= s->_system_version == SYS_VER_WIN_2000_CLASS ?
+                                  VDSERVICE_ACCEPTED_CONTROLS_W2K :
+                                  VDSERVICE_ACCEPTED_CONTROLS;
     status->dwCurrentState = SERVICE_RUNNING;
     SetServiceStatus(s->_status_handle, status);
 #endif //DEBUG_VDSERVICE
@@ -370,21 +376,22 @@ VOID WINAPI VDService::main(DWORD argc, TCHAR* argv[])
 
 bool VDService::execute()
 {
-    INT* con_state = NULL;
+    int con_state;
     bool con_state_active = false;
-    DWORD bytes;
 
-    _session_id = WTSGetActiveConsoleSessionId();
+    _session_id = vd_get_active_console_session_id();
     if (_session_id == 0xFFFFFFFF) {
         vd_printf("WTSGetActiveConsoleSessionId() failed");
         _running = false;
     }
     vd_printf("Active console session id: %lu", _session_id);
-    if (WTSQuerySessionInformation(WTS_CURRENT_SERVER_HANDLE, _session_id,
-                                   WTSConnectState, (LPTSTR *)&con_state, &bytes)) {
-        vd_printf("Connect state: %d", *con_state);
-        con_state_active = (*con_state == WTSActive);
-        WTSFreeMemory(con_state);
+    if (_system_version == SYS_VER_WIN_2000_CLASS) {
+        // The console is always connected, and no session connect event
+        // would come to retry a failed launch.
+        con_state_active = true;
+    } else if (vd_query_session_connect_state(_session_id, &con_state)) {
+        vd_printf("Connect state: %d", con_state);
+        con_state_active = (con_state == WTSActive);
     }
     if (_running && !launch_agent()) {
         // In case of agent launch failure: if connection state is not active(*), wait for agent
@@ -417,7 +424,8 @@ bool VDService::execute()
             break;
         case WAIT_OBJECT_0 + VD_STATIC_EVENTS_COUNT:
             vd_printf("Agent killed");
-            if (_system_version == SYS_VER_WIN_XP_CLASS) {
+            if (_system_version == SYS_VER_WIN_XP_CLASS ||
+                _system_version == SYS_VER_WIN_2000_CLASS) {
                 restart_agent(false);
             } else if (_system_version == SYS_VER_WIN_7_CLASS) {
                 kill_agent();
@@ -702,7 +710,8 @@ bool VDService::launch_agent()
     startup_info.cb = sizeof(startup_info);
     startup_info.lpDesktop = const_cast<LPTSTR>(TEXT("Winsta0\\winlogon"));
     _agent_process = NULL;
-    if (_system_version == SYS_VER_WIN_XP_CLASS) {
+    if (_system_version == SYS_VER_WIN_XP_CLASS ||
+        _system_version == SYS_VER_WIN_2000_CLASS) {
         if (_session_id == 0) {
             ret = CreateProcess(_agent_path, _agent_path, NULL, NULL, FALSE, 0, NULL, NULL,
                                 &startup_info, &agent_proc_info);
@@ -748,25 +757,26 @@ bool VDService::kill_agent()
     proc_handle = _agent_process;
     _agent_process = NULL;
     SetEvent(_agent_stop_event);
-    if (GetProcessId(proc_handle)) {
-        wait_ret = WaitForSingleObject(proc_handle, VD_AGENT_TIMEOUT);
-        switch (wait_ret) {
-        case WAIT_OBJECT_0:
-            if (GetExitCodeProcess(proc_handle, &exit_code)) {
-                ret = (exit_code != STILL_ACTIVE);
-            } else {
-                vd_printf("GetExitCodeProcess() failed: %lu", GetLastError());
-            }
-            break;
-        case WAIT_TIMEOUT:
-            vd_printf("Wait timeout");
-            ret = false;
-            break;
-        case WAIT_FAILED:
-        default:
-            vd_printf("WaitForSingleObject() failed: %lu", GetLastError());
-            break;
+    // proc_handle comes from CreateProcess and is not NULL (agent_alive).
+    // A bad handle makes the wait fail, which is logged below. GetProcessId
+    // used to check it, but Windows 2000 does not have it.
+    wait_ret = WaitForSingleObject(proc_handle, VD_AGENT_TIMEOUT);
+    switch (wait_ret) {
+    case WAIT_OBJECT_0:
+        if (GetExitCodeProcess(proc_handle, &exit_code)) {
+            ret = (exit_code != STILL_ACTIVE);
+        } else {
+            vd_printf("GetExitCodeProcess() failed: %lu", GetLastError());
         }
+        break;
+    case WAIT_TIMEOUT:
+        vd_printf("Wait timeout");
+        ret = false;
+        break;
+    case WAIT_FAILED:
+    default:
+        vd_printf("WaitForSingleObject() failed: %lu", GetLastError());
+        break;
     }
     ResetEvent(_agent_stop_event);
     CloseHandle(proc_handle);

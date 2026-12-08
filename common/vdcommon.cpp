@@ -28,6 +28,9 @@ SystemVersion supported_system_version()
     if (IsWindowsXPOrGreater()) {
         return SYS_VER_WIN_XP_CLASS;
     }
+    if (IsWindowsVersionOrGreater(HIBYTE(_WIN32_WINNT_WIN2K), LOBYTE(_WIN32_WINNT_WIN2K), 0)) {
+        return SYS_VER_WIN_2000_CLASS;
+    }
     return SYS_VER_UNSUPPORTED;
 }
 

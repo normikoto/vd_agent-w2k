@@ -20,6 +20,7 @@
 #include "display_setting.h"
 #include "file_xfer.h"
 #include "image.h"
+#include "wts_compat.h"
 #undef max
 #undef min
 #include <spice/macros.h>
@@ -162,6 +163,8 @@ private:
     bool _logon_desktop;
     bool _display_setting_initialized;
     bool _logon_occured;
+    // false where WTS session notifications are missing (Windows 2000)
+    bool _session_notifications;
 
     int32_t _max_clipboard;
     std::vector<uint32_t> _client_caps;
@@ -177,6 +180,8 @@ private:
 VDAgent* VDAgent::_singleton = NULL;
 
 #define VIOSERIAL_PORT_PATH L"\\\\.\\Global\\com.redhat.spice.0"
+// Fallback without the Global\ prefix, for systems where it does not resolve
+#define VIOSERIAL_PORT_PATH_LOCAL L"\\\\.\\com.redhat.spice.0"
 
 VDAgent* VDAgent::get()
 {
@@ -208,6 +213,7 @@ VDAgent::VDAgent()
     , _write_pos (0)
     , _logon_desktop (false)
     , _display_setting_initialized (false)
+    , _session_notifications (false)
     , _max_clipboard (-1)
     , _log (NULL)
 {
@@ -453,7 +459,9 @@ void VDAgent::input_desktop_message_loop()
             vd_printf("First display setting");
             _display_setting.load();
             _display_setting_initialized = true;
-        } else if (_logon_occured && _logon_desktop) {
+        } else if ((_logon_occured || !_session_notifications) && _logon_desktop) {
+            // Without session notifications (Windows 2000) there is no logon
+            // event, so treat leaving the Winlogon desktop as a logon.
             vd_printf("LOGON display setting");
             _display_setting.load();
         }
@@ -467,7 +475,8 @@ void VDAgent::input_desktop_message_loop()
         _running = false;
         return;
     }
-    if (!WTSRegisterSessionNotification(_hwnd, NOTIFY_FOR_ALL_SESSIONS)) {
+    _session_notifications = vd_register_session_notification(_hwnd, NOTIFY_FOR_ALL_SESSIONS);
+    if (!_session_notifications) {
         vd_printf("WTSRegisterSessionNotification() failed: %lu", GetLastError());
     }
     if (_add_clipboard_listener) {
@@ -488,7 +497,9 @@ void VDAgent::input_desktop_message_loop()
     } else {
         ChangeClipboardChain(_hwnd, _hwnd_next_viewer);
     }
-    WTSUnRegisterSessionNotification(_hwnd);
+    if (_session_notifications) {
+        vd_unregister_session_notification(_hwnd);
+    }
     DestroyWindow(_hwnd);
 }
 
@@ -1437,8 +1448,16 @@ bool VDAgent::init_vio_serial()
     _vio_serial = CreateFile(VIOSERIAL_PORT_PATH, GENERIC_READ | GENERIC_WRITE , 0, NULL,
                              OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
     if (_vio_serial == INVALID_HANDLE_VALUE) {
-        vd_printf("Failed opening %ls, error %lu", VIOSERIAL_PORT_PATH, GetLastError());
-        return false;
+        DWORD global_error = GetLastError();
+        _vio_serial = CreateFile(VIOSERIAL_PORT_PATH_LOCAL, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                                 OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+        if (_vio_serial == INVALID_HANDLE_VALUE) {
+            vd_printf("Failed opening %ls, error %lu, and %ls, error %lu",
+                      VIOSERIAL_PORT_PATH, global_error,
+                      VIOSERIAL_PORT_PATH_LOCAL, GetLastError());
+            return false;
+        }
+        vd_printf("Opened %ls", VIOSERIAL_PORT_PATH_LOCAL);
     }
     return true;
 }
